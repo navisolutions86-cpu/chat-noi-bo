@@ -41,6 +41,10 @@
       width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; outline: none; background: #fff;
     }
     .form-group input:focus, .form-group select:focus { border-color: var(--primary); }
+    .remember-row {
+      display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 13px; color: var(--text-main); cursor: pointer; user-select: none;
+    }
+    .remember-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
     .btn-primary {
       width: 100%; padding: 11px; background: var(--primary); color: #fff; border: none;
       border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; transition: 0.2s;
@@ -244,12 +248,16 @@
       <p>Hệ thống trao đổi, gọi điện & tài liệu nội bộ</p>
       <div class="form-group">
         <label>Tên đăng nhập</label>
-        <input type="text" id="login-user" autocomplete="off">
+        <input type="text" id="login-user" name="username" autocomplete="username">
       </div>
       <div class="form-group">
         <label>Mật khẩu</label>
-        <input type="password" id="login-pass" onkeydown="if(event.key==='Enter') handleLogin()">
+        <input type="password" id="login-pass" name="password" autocomplete="current-password" onkeydown="if(event.key==='Enter') handleLogin()">
       </div>
+      <label class="remember-row">
+        <input type="checkbox" id="remember-login" checked>
+        <span>Lưu thông tin đăng nhập trên thiết bị này</span>
+      </label>
       <button type="button" class="btn-primary" id="btn-login" onclick="handleLogin()">Đăng nhập</button>
       <div class="error-msg" id="login-error"></div>
     </div>
@@ -501,7 +509,7 @@
     <div class="call-controls" id="call-outgoing-controls">
       <button type="button" class="ctrl-btn ctrl-muted" id="btn-toggle-mic" onclick="toggleMic()">Mic</button>
       <button type="button" class="ctrl-btn ctrl-muted" id="btn-toggle-cam" style="display:none;" onclick="toggleCam()">Cam</button>
-      <button type="button" class="ctrl-btn ctrl-hangup" onclick="hangUpCall(true)" title="Kết thúc cuộc gọi">
+      <button type="button" class="ctrl-btn ctrl-hangup" onclick="hangUpCall(true, 'Đã kết thúc')" title="Kết thúc cuộc gọi">
         <span class="ico"><svg viewBox="0 0 24 24"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="23" y1="1" x2="1" y2="23"/></svg></span>
       </button>
     </div>
@@ -517,6 +525,7 @@
   <script>
     // THAY BẰNG LINK WEB APP (/exec) TỪ GOOGLE APPS SCRIPT CỦA BẠN
     const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbxQFRA4AQR2VZCSVf9R_PdoMMBOggrZ88VJb9qPs56x2yLayca2iWiWTlg8q_4AOr3f/exec';
+    const STORAGE_KEY = 'chat_noibo_saved_login_v1';
 
     function apiCall(action, payload, onSuccess, onError) {
       fetch(GAS_API_URL, {
@@ -557,11 +566,39 @@
     let camStream = null;
     let tempCapturedDataUrl = null;
 
-    // WebRTC State
+    // WebRTC & Call History State
     const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] };
     let peerConn = null;
     let localStream = null;
-    let callState = { active: false, peerId: null, peerName: '', callType: 'audio', incomingOffer: null, pendingCandidates: [], micMuted: false, camMuted: false };
+    let callState = {
+      active: false,
+      isCaller: false,
+      connected: false,
+      connectedAt: 0,
+      historySaved: false,
+      peerId: null,
+      peerName: '',
+      callType: 'audio',
+      roomId: null,
+      incomingOffer: null,
+      pendingCandidates: [],
+      micMuted: false,
+      camMuted: false
+    };
+
+    // TẢI THÔNG TIN ĐĂNG NHẬP ĐÃ LƯU
+    (function loadSavedCredentials() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        if (saved && saved.remember) {
+          document.getElementById('remember-login').checked = true;
+          if (saved.username) document.getElementById('login-user').value = saved.username;
+          if (saved.password) document.getElementById('login-pass').value = saved.password;
+        }
+      } catch (e) {}
+    })();
 
     function initEmojis() {
       const grid = document.getElementById('emoji-grid');
@@ -603,6 +640,7 @@
     function handleLogin() {
       const u = document.getElementById('login-user').value;
       const p = document.getElementById('login-pass').value;
+      const remember = document.getElementById('remember-login').checked;
       const err = document.getElementById('login-error');
       const btn = document.getElementById('btn-login');
 
@@ -619,6 +657,14 @@
         btn.disabled = false;
         btn.innerText = 'Đăng nhập';
         if (res.success) {
+          try {
+            if (remember) {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify({ remember: true, username: u, password: p }));
+            } else {
+              localStorage.removeItem(STORAGE_KEY);
+            }
+          } catch (e) {}
+
           currentUser = res.user;
           selectedSwatchColor = currentUser.avatarColor || '#0068ff';
           document.getElementById('login-screen').style.display = 'none';
@@ -644,10 +690,21 @@
     function handleLogout() {
       clearInterval(pollTimer);
       closeCameraModal();
-      hangUpCall(false);
+      hangUpCall(false, 'Đã đăng xuất');
       currentUser = null;
       document.body.classList.remove('mobile-chat-open');
-      document.getElementById('login-pass').value = '';
+
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const saved = raw ? JSON.parse(raw) : null;
+        if (!saved || !saved.remember) {
+          document.getElementById('login-user').value = '';
+          document.getElementById('login-pass').value = '';
+        }
+      } catch (e) {
+        document.getElementById('login-pass').value = '';
+      }
+
       document.getElementById('app-screen').style.display = 'none';
       document.getElementById('login-screen').style.display = 'flex';
     }
@@ -1052,15 +1109,49 @@
       });
     }
 
-    // WEBRTC CALLING
+    // WEBRTC CALLING & LƯU LỊCH SỬ CUỘC GỌI
+    function recordCallToHistory(statusLabel) {
+      if (!currentUser || !callState.peerId || callState.historySaved) return;
+      callState.historySaved = true;
+
+      const durationSec = callState.connected && callState.connectedAt
+        ? Math.max(1, Math.round((Date.now() - callState.connectedAt) / 1000))
+        : 0;
+
+      const callerId = callState.isCaller ? currentUser.userId : callState.peerId;
+      const callerName = callState.isCaller ? currentUser.fullName : callState.peerName;
+      const calleeId = callState.isCaller ? callState.peerId : currentUser.userId;
+      const calleeName = callState.isCaller ? callState.peerName : currentUser.fullName;
+
+      apiCall('logCallHistory', {
+        roomId: callState.roomId || activeRoomId,
+        callerId: callerId,
+        callerName: callerName,
+        calleeId: calleeId,
+        calleeName: calleeName,
+        actorId: currentUser.userId,
+        actorName: currentUser.fullName,
+        callType: callState.callType,
+        status: statusLabel,
+        durationSec: durationSec
+      }, () => {
+        syncData();
+      });
+    }
+
     async function startCall(callType) {
       if (!activeDirectPeerId) return;
       const peer = stateData.users.find(u => u.userId === activeDirectPeerId);
       callState = {
         active: true,
+        isCaller: true,
+        connected: false,
+        connectedAt: 0,
+        historySaved: false,
         peerId: activeDirectPeerId,
         peerName: peer ? peer.fullName : 'Nhân sự',
         callType: callType,
+        roomId: activeRoomId,
         incomingOffer: null,
         pendingCandidates: [],
         micMuted: false,
@@ -1089,7 +1180,7 @@
         });
       } catch (err) {
         alert('Không thể truy cập Micro/Camera: ' + err.message);
-        hangUpCall(false);
+        hangUpCall(false, 'Lỗi thiết bị gọi');
       }
     }
 
@@ -1100,9 +1191,14 @@
         const caller = stateData.users.find(u => u.userId === sig.fromUserId);
         callState = {
           active: true,
+          isCaller: false,
+          connected: false,
+          connectedAt: 0,
+          historySaved: false,
           peerId: sig.fromUserId,
           peerName: parsed.callerName || (caller ? caller.fullName : 'Đồng nghiệp'),
           callType: sig.callType,
+          roomId: null,
           incomingOffer: parsed.sdp,
           pendingCandidates: [],
           micMuted: false,
@@ -1113,6 +1209,8 @@
         const answer = JSON.parse(sig.payload);
         peerConn.setRemoteDescription(new RTCSessionDescription(answer)).then(() => {
           flushCandidates();
+          callState.connected = true;
+          callState.connectedAt = Date.now();
           document.getElementById('call-status-text').innerText = 'Đã kết nối';
         });
       } else if (sig.signalType === 'ICE') {
@@ -1123,7 +1221,8 @@
           callState.pendingCandidates.push(cand);
         }
       } else if (sig.signalType === 'HANGUP') {
-        hangUpCall(false);
+        const reason = callState.connected ? 'Đã kết thúc' : (callState.isCaller ? 'Bị từ chối / Không trả lời' : 'Bên gọi đã hủy');
+        hangUpCall(false, reason);
       }
     }
 
@@ -1154,18 +1253,24 @@
           signalType: 'ANSWER',
           payload: JSON.stringify(answer)
         });
+        callState.connected = true;
+        callState.connectedAt = Date.now();
         document.getElementById('call-status-text').innerText = 'Đã kết nối';
       } catch (err) {
         alert('Lỗi mở Micro/Camera: ' + err.message);
-        hangUpCall(true);
+        hangUpCall(true, 'Lỗi mở thiết bị');
       }
     }
 
     function rejectIncomingCall() {
-      hangUpCall(true);
+      hangUpCall(true, 'Đã từ chối');
     }
 
-    function hangUpCall(notifyPeer) {
+    function hangUpCall(notifyPeer, statusLabel) {
+      if (callState.active) {
+        const label = statusLabel || (callState.connected ? 'Đã kết thúc' : 'Đã hủy');
+        recordCallToHistory(label);
+      }
       if (notifyPeer && callState.peerId) {
         apiCall('sendCallSignal', {
           fromUserId: currentUser.userId,
@@ -1183,6 +1288,7 @@
       document.getElementById('local-video').style.display = 'none';
       document.getElementById('call-overlay').style.display = 'none';
       callState.active = false;
+      callState.connected = false;
       callState.peerId = null;
     }
 
